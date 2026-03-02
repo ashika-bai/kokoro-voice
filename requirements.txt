@@ -1,0 +1,20 @@
+# ASR - Speech Recognition
+faster-whisper>=1.0.0
+torch>=2.0.0
+torchaudio>=2.0.0
+
+# TTS - Speech Synthesis
+# Piper (lightweight, fast)
+piper-tts>=1.2.0
+
+# Optional: Fish Speech (better Chinese support)
+# fish-speech>=0.4.0
+
+# Audio processing
+pyaudio>=0.2.13
+soundfile>=0.12.0
+numpy>=1.24.0
+
+# Utils
+click>=8.0.0
+loguru>=0.7.0
