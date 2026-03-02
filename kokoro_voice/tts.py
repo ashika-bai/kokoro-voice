@@ -1,162 +1,353 @@
 """
-TTS (Text-to-Speech) module using Piper / Fish Speech
+TTS (Text-to-Speech) module with multiple engines
+Supports: GPT-SoVITS, Fish Speech
 """
 
 import os
 from pathlib import Path
-from typing import Optional, Union
+from typing import Optional, Union, Literal
+from enum import Enum
 from loguru import logger
 
-# Default TTS engine
-DEFAULT_ENGINE = "piper"
+
+class TTSEngine(str, Enum):
+    """Available TTS engines"""
+    GPT_SOVITS = "gpt-sovits"
+    FISH_SPEECH = "fish-speech"
 
 
-class TTS:
-    """Text-to-Speech synthesis"""
+class BaseTTS:
+    """Base class for TTS engines"""
     
-    def __init__(
-        self,
-        engine: str = DEFAULT_ENGINE,
-        model_path: Optional[str] = None,
-        speaker_id: Optional[int] = None
-    ):
-        """
-        Initialize TTS engine.
-        
-        Args:
-            engine: TTS engine to use ("piper", "bark", "fish")
-            model_path: Path to voice model
-            speaker_id: Speaker ID for multi-speaker models
-        """
-        self.engine = engine
+    def __init__(self, model_path: Optional[str] = None, device: str = "cuda"):
         self.model_path = model_path
-        self.speaker_id = speaker_id
-        self._synthesizer = None
+        self.device = device
+        self._model = None
     
     def synthesize(
         self,
         text: str,
         output: Optional[Union[str, Path]] = None,
-        sample_rate: int = 22050
+        reference_audio: Optional[str] = None,
+        reference_text: Optional[str] = None,
+        **kwargs
+    ) -> Optional[bytes]:
+        raise NotImplementedError
+    
+    def is_loaded(self) -> bool:
+        return self._model is not None
+
+
+class GPTSoVITSEngine(BaseTTS):
+    """
+    GPT-SoVITS TTS Engine
+    
+    Features:
+    - Voice cloning with few-shot learning
+    - Cross-language synthesis (Japanese ref → Chinese output)
+    - Zero-shot or fine-tuned models
+    
+    GitHub: https://github.com/RVC-Boss/GPT-SoVITS
+    """
+    
+    def __init__(
+        self,
+        sovits_path: Optional[str] = None,
+        gpt_path: Optional[str] = None,
+        device: str = "cuda"
+    ):
+        """
+        Initialize GPT-SoVITS engine.
+        
+        Args:
+            sovits_path: Path to SoVITS model (.pth)
+            gpt_path: Path to GPT model (.ckpt)
+            device: cuda or cpu
+        """
+        super().__init__(device=device)
+        self.sovits_path = sovits_path
+        self.gpt_path = gpt_path
+    
+    def load_model(self):
+        """Load GPT-SoVITS models"""
+        if self._model is None:
+            try:
+                # Import GPT-SoVITS modules
+                from GPT_SoVITS.inference_cli import TTS as GPTSoVITS_TTS
+                
+                logger.info("Loading GPT-SoVITS models...")
+                self._model = GPTSoVITS_TTS(
+                    sovits_path=self.sovits_path,
+                    gpt_path=self.gpt_path,
+                    device=self.device
+                )
+                logger.info("GPT-SoVITS loaded successfully")
+            except ImportError:
+                raise ImportError(
+                    "GPT-SoVITS not installed. "
+                    "Run: git clone https://github.com/RVC-Boss/GPT-SoVITS.git && "
+                    "cd GPT-SoVITS && pip install -r requirements.txt"
+                )
+    
+    def synthesize(
+        self,
+        text: str,
+        output: Optional[Union[str, Path]] = None,
+        reference_audio: Optional[str] = None,
+        reference_text: Optional[str] = None,
+        language: str = "zh",
+        top_k: int = 5,
+        top_p: float = 1.0,
+        temperature: float = 1.0,
+        **kwargs
     ) -> Optional[bytes]:
         """
         Synthesize speech from text.
         
         Args:
             text: Text to synthesize
-            output: Output file path (optional)
-            sample_rate: Output sample rate
+            output: Output file path
+            reference_audio: Reference audio for voice cloning
+            reference_text: Text content of reference audio
+            language: Output language (zh, ja, en)
+            top_k: Sampling parameter
+            top_p: Sampling parameter
+            temperature: Sampling parameter
             
         Returns:
-            Audio bytes if no output path specified, None otherwise
+            Audio bytes if no output path, None otherwise
         """
-        if self.engine == "piper":
-            return self._synthesize_piper(text, output)
-        elif self.engine == "bark":
-            return self._synthesize_bark(text, output)
-        elif self.engine == "fish":
-            return self._synthesize_fish(text, output)
-        else:
-            raise ValueError(f"Unknown TTS engine: {self.engine}")
-    
-    def _synthesize_piper(self, text: str, output: Optional[Union[str, Path]]) -> Optional[bytes]:
-        """Synthesize using Piper TTS"""
-        from piper import PiperVoice
+        self.load_model()
         
-        if self._synthesizer is None:
-            if self.model_path is None:
-                # Use default voice
-                self.model_path = self._download_default_voice()
-            logger.info(f"Loading Piper voice: {self.model_path}")
-            self._synthesizer = PiperVoice.load(self.model_path)
+        logger.info(f"Synthesizing with GPT-SoVITS: {text[:50]}...")
+        
+        result = self._model.tts(
+            text=text,
+            text_lang=language,
+            ref_audio_path=reference_audio,
+            prompt_text=reference_text,
+            prompt_lang="ja" if reference_text else "auto",
+            top_k=top_k,
+            top_p=top_p,
+            temperature=temperature,
+            text_split_method="cut5"
+        )
         
         if output:
-            self._synthesizer.synthesize(text, output)
+            import soundfile as sf
+            sf.write(str(output), result, 32000)
             logger.info(f"Saved audio to: {output}")
             return None
         else:
             import io
+            import soundfile as sf
             buffer = io.BytesIO()
-            self._synthesizer.synthesize(text, buffer)
+            sf.write(buffer, result, 32000, format="WAV")
             return buffer.getvalue()
+
+
+class FishSpeechEngine(BaseTTS):
+    """
+    Fish Speech TTS Engine
     
-    def _download_default_voice(self) -> str:
-        """Download a default voice model"""
-        # For Chinese, we'll use a Chinese voice
-        # TODO: Add voice download logic
-        voice_dir = Path.home() / ".cache" / "kokoro-voice" / "piper"
-        voice_dir.mkdir(parents=True, exist_ok=True)
-        
-        # Default to a voice that supports multiple languages
-        # User can override with model_path
-        default_voice = voice_dir / "zh_CN-huayan-medium.onnx"
-        
-        if not default_voice.exists():
-            logger.warning("No default voice found. Please download a Piper voice model.")
-            logger.info("Visit: https://huggingface.co/rhasspy/piper-voices")
-            raise FileNotFoundError(
-                "No voice model found. Download from https://huggingface.co/rhasspy/piper-voices "
-                "and specify model_path."
-            )
-        
-        return str(default_voice)
+    Features:
+    - Excellent Chinese synthesis
+    - Fast inference
+    - Fine-tuning support
     
-    def _synthesize_bark(self, text: str, output: Optional[Union[str, Path]]) -> Optional[bytes]:
-        """Synthesize using Bark (requires more GPU memory)"""
-        try:
-            from bark import SAMPLE_RATE, generate_audio, preload_models
-        except ImportError:
-            raise ImportError("bark not installed. Run: pip install git+https://github.com/suno-ai/bark.git")
+    GitHub: https://github.com/fishaudio/fish-speech
+    """
+    
+    def __init__(
+        self,
+        model_path: Optional[str] = None,
+        device: str = "cuda"
+    ):
+        """
+        Initialize Fish Speech engine.
         
-        if self._synthesizer is None:
-            logger.info("Loading Bark models...")
-            preload_models()
-            self._synthesizer = True
+        Args:
+            model_path: Path to fine-tuned model (optional)
+            device: cuda or cpu
+        """
+        super().__init__(model_path, device)
+    
+    def load_model(self):
+        """Load Fish Speech models"""
+        if self._model is None:
+            try:
+                from fish_speech.text_to_speech import TTS as FishTTS
+                
+                logger.info("Loading Fish Speech models...")
+                self._model = FishTTS(
+                    model_path=self.model_path,
+                    device=self.device
+                )
+                logger.info("Fish Speech loaded successfully")
+            except ImportError:
+                raise ImportError(
+                    "Fish Speech not installed. "
+                    "Run: pip install fish-speech or "
+                    "git clone https://github.com/fishaudio/fish-speech.git"
+                )
+    
+    def synthesize(
+        self,
+        text: str,
+        output: Optional[Union[str, Path]] = None,
+        reference_audio: Optional[str] = None,
+        language: str = "zh",
+        **kwargs
+    ) -> Optional[bytes]:
+        """
+        Synthesize speech from text.
         
-        audio_array = generate_audio(text)
+        Args:
+            text: Text to synthesize
+            output: Output file path
+            reference_audio: Reference audio for voice cloning
+            language: Output language
+            
+        Returns:
+            Audio bytes if no output path, None otherwise
+        """
+        self.load_model()
+        
+        logger.info(f"Synthesizing with Fish Speech: {text[:50]}...")
+        
+        result = self._model.tts(
+            text=text,
+            language=language,
+            reference_audio=reference_audio,
+            device=self.device
+        )
         
         if output:
             import soundfile as sf
-            sf.write(str(output), audio_array, SAMPLE_RATE)
+            sf.write(str(output), result, 44100)
             logger.info(f"Saved audio to: {output}")
             return None
         else:
-            import soundfile as sf
             import io
+            import soundfile as sf
             buffer = io.BytesIO()
-            sf.write(buffer, audio_array, SAMPLE_RATE, format="WAV")
+            sf.write(buffer, result, 44100, format="WAV")
             return buffer.getvalue()
+
+
+# Engine registry
+_ENGINES = {
+    TTSEngine.GPT_SOVITS: GPTSoVITSEngine,
+    TTSEngine.FISH_SPEECH: FishSpeechEngine,
+}
+
+
+class TTS:
+    """
+    Multi-engine TTS system.
+    Switch between GPT-SoVITS and Fish Speech seamlessly.
+    """
     
-    def _synthesize_fish(self, text: str, output: Optional[Union[str, Path]]) -> Optional[bytes]:
-        """Synthesize using Fish Speech (best for Chinese)"""
-        # TODO: Implement Fish Speech integration
-        raise NotImplementedError("Fish Speech integration coming soon!")
+    def __init__(
+        self,
+        engine: Union[str, TTSEngine] = TTSEngine.GPT_SOVITS,
+        model_path: Optional[str] = None,
+        device: str = "cuda"
+    ):
+        """
+        Initialize TTS with specified engine.
+        
+        Args:
+            engine: TTS engine to use
+            model_path: Path to model weights
+            device: cuda or cpu
+        """
+        if isinstance(engine, str):
+            engine = TTSEngine(engine)
+        
+        self.engine_name = engine
+        self._engine = _ENGINES[engine](model_path=model_path, device=device)
+    
+    def synthesize(
+        self,
+        text: str,
+        output: Optional[Union[str, Path]] = None,
+        reference_audio: Optional[str] = None,
+        reference_text: Optional[str] = None,
+        **kwargs
+    ) -> Optional[bytes]:
+        """
+        Synthesize speech from text.
+        
+        Args:
+            text: Text to synthesize
+            output: Output file path
+            reference_audio: Reference audio for voice cloning
+            reference_text: Text content of reference audio (for GPT-SoVITS)
+            
+        Returns:
+            Audio bytes if no output path, None otherwise
+        """
+        return self._engine.synthesize(
+            text=text,
+            output=output,
+            reference_audio=reference_audio,
+            reference_text=reference_text,
+            **kwargs
+        )
+    
+    def switch_engine(self, engine: Union[str, TTSEngine]) -> None:
+        """Switch to a different TTS engine"""
+        if isinstance(engine, str):
+            engine = TTSEngine(engine)
+        
+        if engine != self.engine_name:
+            logger.info(f"Switching TTS engine: {self.engine_name} → {engine}")
+            self.engine_name = engine
+            self._engine = _ENGINES[engine]()
+    
+    @property
+    def current_engine(self) -> str:
+        return self.engine_name.value
 
 
 # Convenience function
-_default_tts = None
+_default_tts: Optional[TTS] = None
+
 
 def synthesize(
     text: str,
     output: Optional[Union[str, Path]] = None,
-    engine: str = DEFAULT_ENGINE
+    engine: Union[str, TTSEngine] = TTSEngine.GPT_SOVITS,
+    reference_audio: Optional[str] = None,
+    reference_text: Optional[str] = None,
+    **kwargs
 ) -> Optional[bytes]:
     """
-    Synthesize speech from text using default TTS engine.
+    Synthesize speech from text.
     
     Args:
         text: Text to synthesize
         output: Output file path (optional)
         engine: TTS engine to use
+        reference_audio: Reference audio for voice cloning
+        reference_text: Text content of reference audio
         
     Returns:
         Audio bytes if no output path specified, None otherwise
     """
     global _default_tts
-    if _default_tts is None or _default_tts.engine != engine:
+    
+    if _default_tts is None or _default_tts.engine_name != engine:
         _default_tts = TTS(engine=engine)
     
-    return _default_tts.synthesize(text, output)
+    return _default_tts.synthesize(
+        text=text,
+        output=output,
+        reference_audio=reference_audio,
+        reference_text=reference_text,
+        **kwargs
+    )
 
 
 if __name__ == "__main__":
@@ -164,16 +355,26 @@ if __name__ == "__main__":
     
     @click.command()
     @click.option("--text", "-t", required=True, help="Text to synthesize")
-    @click.option("--output", "-o", default=None, help="Output audio file")
-    @click.option("--engine", "-e", default=DEFAULT_ENGINE, help="TTS engine")
-    def main(text: str, output: Optional[str], engine: str):
+    @click.option("--output", "-o", default="output.wav", help="Output audio file")
+    @click.option("--engine", "-e", 
+                  type=click.Choice(["gpt-sovits", "fish-speech"]),
+                  default="gpt-sovits",
+                  help="TTS engine to use")
+    @click.option("--ref-audio", "-r", default=None, help="Reference audio for voice cloning")
+    @click.option("--ref-text", default=None, help="Reference audio text content")
+    def main(text: str, output: str, engine: str, ref_audio: Optional[str], ref_text: Optional[str]):
         """Synthesize speech from text"""
+        logger.info(f"Engine: {engine}")
         logger.info(f"Synthesizing: {text}")
         
-        if output is None:
-            output = "output.wav"
+        synthesize(
+            text=text,
+            output=output,
+            engine=engine,
+            reference_audio=ref_audio,
+            reference_text=ref_text
+        )
         
-        synthesize(text, output, engine=engine)
         logger.info(f"Done! Saved to: {output}")
     
     main()

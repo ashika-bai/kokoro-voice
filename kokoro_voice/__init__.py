@@ -1,10 +1,11 @@
 """
 Kokoro Voice - Voice module for OpenClaw assistant
+Focus on TTS with voice cloning capabilities.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
-from .asr import transcribe
-from .tts import synthesize
+from .tts import synthesize, TTSEngine
+from .preprocess import AudioPreprocessor
 
-__all__ = ["transcribe", "synthesize"]
+__all__ = ["synthesize", "TTSEngine", "AudioPreprocessor"]
